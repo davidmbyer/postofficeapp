@@ -1,4 +1,4 @@
-namespace postofficeapp;
+﻿namespace PostOfficeApp;
 
 internal static class Program
 {

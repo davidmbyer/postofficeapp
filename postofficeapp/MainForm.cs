@@ -3,45 +3,57 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 
-namespace postofficeapp;
+namespace PostOfficeApp;
 
-public sealed class MainForm : Form
+internal sealed class MainForm : Form
 {
     private const string ApiEndpoint = "https://localhost:44390/api/getcheckinfo";
     private const string UpdateApiEndpoint = "https://localhost:44390/api/updatecheckstatus";
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private readonly HttpClient _httpClient = new();
-    private readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true };
-    private readonly TextBox _bpNumberTextBox;
-    private readonly TextBox _checkNumberTextBox;
-    private readonly TextBox _nisNumberTextBox;
-    private readonly DataGridView _resultsGrid;
-    private readonly RichTextBox _activityLog;
-    private readonly Button _searchButton;
-    private readonly Button _cashButton;
-    private readonly List<CheckInfo> _checkResults = [];
+    private readonly TextBox _bpNumberTextBox = new() { Width = 150, MaxLength = 8 };
+    private readonly TextBox _checkNumberTextBox = new() { Width = 150 };
+    private readonly TextBox _nisNumberTextBox = new() { Width = 180 };
+    private readonly Button _searchButton = new() { Text = "Search", AutoSize = true };
+    private readonly Button _cashButton = new() { Text = "Cash selected cheque", AutoSize = true, Enabled = false };
+    private readonly DataGridView _checksGrid = new();
+    private readonly TextBox _responseTextBox = new();
 
     public MainForm()
     {
-        Text = "Post Office Check Cashing";
-        MinimumSize = new Size(900, 600);
+        Text = "Post Office Cheque Lookup";
         StartPosition = FormStartPosition.CenterScreen;
-        Font = new Font(FontFamily.GenericSansSerif, 9F);
+        MinimumSize = new Size(800, 550);
+        Size = new Size(1050, 700);
 
-        var bpLabel = new Label
+        var layout = new TableLayoutPanel
         {
-            Text = "BP Number:",
-            AutoSize = false,
-            TextAlign = ContentAlignment.MiddleRight,
             Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 8, 0)
+            Padding = new Padding(12),
+            ColumnCount = 1,
+            RowCount = 4
         };
-        _bpNumberTextBox = new TextBox { Dock = DockStyle.Fill, MaxLength = 8 };
-        _bpNumberTextBox.KeyPress += (_, e) =>
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 125));
+        Controls.Add(layout);
+
+        var searchPanel = new FlowLayoutPanel
         {
-            if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar))
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            WrapContents = false,
+            Padding = new Padding(0, 0, 0, 10)
+        };
+        searchPanel.Controls.Add(new Label { Text = "BP Number:", AutoSize = true, Margin = new Padding(3, 8, 3, 0) });
+        searchPanel.Controls.Add(_bpNumberTextBox);
+        _bpNumberTextBox.KeyPress += (_, eventArgs) =>
+        {
+            if (!char.IsControl(eventArgs.KeyChar) && !char.IsDigit(eventArgs.KeyChar))
             {
-                e.Handled = true;
+                eventArgs.Handled = true;
             }
         };
         _bpNumberTextBox.TextChanged += (_, _) =>
@@ -53,111 +65,80 @@ public sealed class MainForm : Form
                 _bpNumberTextBox.SelectionStart = digits.Length;
             }
         };
+        searchPanel.Controls.Add(new Label { Text = "Check Number:", AutoSize = true, Margin = new Padding(12, 8, 3, 0) });
+        searchPanel.Controls.Add(_checkNumberTextBox);
+        searchPanel.Controls.Add(_searchButton);
+        layout.Controls.Add(searchPanel, 0, 0);
 
-        var checkLabel = new Label
+        _checksGrid.Dock = DockStyle.Fill;
+        _checksGrid.AllowUserToAddRows = false;
+        _checksGrid.AllowUserToDeleteRows = false;
+        _checksGrid.ReadOnly = true;
+        _checksGrid.MultiSelect = false;
+        _checksGrid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        _checksGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        _checksGrid.RowHeadersVisible = false;
+        _checksGrid.Columns.Add("BusPartner", "BusPartner");
+        _checksGrid.Columns.Add("Name", "Name");
+        _checksGrid.Columns.Add("NationalId", "National ID");
+        _checksGrid.Columns.Add("ChequeNumber", "Cheque Number");
+        _checksGrid.Columns.Add("Status", "Status");
+        _checksGrid.Columns.Add("AmountPaid", "Amount Paid");
+        layout.Controls.Add(_checksGrid, 0, 1);
+
+        var cashPanel = new FlowLayoutPanel
         {
-            Text = "Check Number:",
-            AutoSize = false,
-            TextAlign = ContentAlignment.MiddleRight,
             Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 8, 0)
+            AutoSize = true,
+            WrapContents = false,
+            Padding = new Padding(0, 10, 0, 10)
         };
-        _checkNumberTextBox = new TextBox { Dock = DockStyle.Fill };
+        cashPanel.Controls.Add(new Label { Text = "NIS Number:", AutoSize = true, Margin = new Padding(3, 8, 3, 0) });
+        cashPanel.Controls.Add(_nisNumberTextBox);
+        cashPanel.Controls.Add(_cashButton);
+        layout.Controls.Add(cashPanel, 0, 2);
 
-        _searchButton = new Button { Text = "Search", Dock = DockStyle.Fill, Margin = new Padding(8, 0, 0, 0) };
+        _responseTextBox.Dock = DockStyle.Fill;
+        _responseTextBox.Multiline = true;
+        _responseTextBox.ReadOnly = true;
+        _responseTextBox.ScrollBars = ScrollBars.Vertical;
+        _responseTextBox.Font = new Font(FontFamily.GenericMonospace, 9);
+        layout.Controls.Add(_responseTextBox, 0, 3);
+
         _searchButton.Click += async (_, _) => await SearchAsync();
-
-        var searchLayout = new TableLayoutPanel
-        {
-            Location = new Point(20, 18),
-            Size = new Size(840, 32),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            ColumnCount = 5,
-            RowCount = 1
-        };
-        searchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
-        searchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
-        searchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115));
-        searchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
-        searchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
-        searchLayout.Controls.Add(bpLabel, 0, 0);
-        searchLayout.Controls.Add(_bpNumberTextBox, 1, 0);
-        searchLayout.Controls.Add(checkLabel, 2, 0);
-        searchLayout.Controls.Add(_checkNumberTextBox, 3, 0);
-        searchLayout.Controls.Add(_searchButton, 4, 0);
-
-        _resultsGrid = new DataGridView
-        {
-            Location = new Point(20, 60),
-            Size = new Size(840, 300),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            AllowUserToAddRows = false,
-            AllowUserToDeleteRows = false,
-            ReadOnly = true,
-            MultiSelect = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            AutoGenerateColumns = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
-        };
-        _resultsGrid.Columns.Add(CreateColumn("BusPartner", "Bus Partner"));
-        _resultsGrid.Columns.Add(CreateColumn("Name", "Name"));
-        _resultsGrid.Columns.Add(CreateColumn("NationalId", "National ID"));
-        _resultsGrid.Columns.Add(CreateColumn("ChequeNumber", "Cheque Number"));
-        _resultsGrid.Columns.Add(CreateColumn("Status", "Status"));
-        _resultsGrid.Columns.Add(CreateColumn("AmountPaid", "Amount Paid"));
-        _resultsGrid.SelectionChanged += (_, _) => UpdateCashControls();
-
-        var nisLabel = new Label { Text = "NIS Number:", AutoSize = true, Location = new Point(20, 378) };
-        _nisNumberTextBox = new TextBox { Location = new Point(105, 374), Width = 220 };
-
-        _cashButton = new Button
-        {
-            Text = "Cash Selected Cheque",
-            Location = new Point(345, 372),
-            Size = new Size(155, 27),
-            Enabled = false
-        };
         _cashButton.Click += async (_, _) => await CashSelectedChequeAsync();
-
-        _activityLog = new RichTextBox
+        _checksGrid.SelectionChanged += (_, _) => UpdateCashControls();
+        _checkNumberTextBox.KeyDown += async (_, eventArgs) =>
         {
-            Location = new Point(20, 410),
-            Size = new Size(840, 150),
-            Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
-            ReadOnly = true,
-            BackColor = SystemColors.Window
+            if (eventArgs.KeyCode == Keys.Enter)
+            {
+                eventArgs.SuppressKeyPress = true;
+                await SearchAsync();
+            }
         };
-
-        Controls.AddRange([
-            searchLayout,
-            _resultsGrid, nisLabel, _nisNumberTextBox, _cashButton, _activityLog
-        ]);
-
-        AcceptButton = _searchButton;
-        FormClosing += (_, _) => _httpClient.Dispose();
     }
 
-    private static DataGridViewTextBoxColumn CreateColumn(string propertyName, string headerText)
+    protected override void Dispose(bool disposing)
     {
-        return new DataGridViewTextBoxColumn
+        if (disposing)
         {
-            DataPropertyName = propertyName,
-            HeaderText = headerText
-        };
+            _httpClient.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 
     private async Task SearchAsync()
     {
         var bpNumber = _bpNumberTextBox.Text.Trim();
         var checkNumber = _checkNumberTextBox.Text.Trim();
-
         if (string.IsNullOrWhiteSpace(bpNumber) || string.IsNullOrWhiteSpace(checkNumber))
         {
-            MessageBox.Show(this, "Enter both a BP number and check number.", "Required information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Enter both a BP number and a check number.", "Missing search details", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        if (!bpNumber.All(char.IsDigit) || bpNumber.Length > 8)
+        if (bpNumber.Length > 8 || !bpNumber.All(char.IsDigit))
         {
             MessageBox.Show(this, "BP number must contain at most 8 digits.", "Invalid BP number", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             _bpNumberTextBox.Focus();
@@ -165,22 +146,19 @@ public sealed class MainForm : Form
             return;
         }
 
-        SetBusy(true);
-        _checkResults.Clear();
-        _resultsGrid.DataSource = null;
-        _nisNumberTextBox.Clear();
-
-        var lookupRequest = new { bp = bpNumber, check = checkNumber };
-        AppendLog($"POST {ApiEndpoint}");
-        AppendLog(JsonSerializer.Serialize(lookupRequest, _jsonOptions));
+        _searchButton.Enabled = false;
+        _cashButton.Enabled = false;
+        _checksGrid.Rows.Clear();
+        _responseTextBox.Clear();
 
         try
         {
-            using var response = await _httpClient.PostAsJsonAsync(ApiEndpoint, lookupRequest, _jsonOptions);
+            var lookupRequest = new { bp = bpNumber, check = checkNumber };
+            using var response = await _httpClient.PostAsJsonAsync(ApiEndpoint, lookupRequest, JsonOptions);
             if (!response.IsSuccessStatusCode)
             {
                 var errorBody = await response.Content.ReadAsStringAsync();
-                AppendLog($"API request failed ({(int)response.StatusCode} {response.ReasonPhrase}): {errorBody}");
+                ShowResult($"Lookup API request failed ({(int)response.StatusCode} {response.ReasonPhrase}):\r\n{errorBody}");
                 return;
             }
 
@@ -188,50 +166,72 @@ public sealed class MainForm : Form
             using var document = await JsonDocument.ParseAsync(responseStream);
             if (!document.RootElement.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Array)
             {
-                AppendLog("The API response did not contain a valid payload array.");
+                ShowResult("The API response did not contain a valid payload array.");
                 return;
             }
 
-            if (payload.GetArrayLength() == 0)
-            {
-                AppendLog("No check information found.");
-                return;
-            }
-
+            var statusMessages = new List<string>();
             foreach (var item in payload.EnumerateArray())
             {
-                _checkResults.Add(new CheckInfo
+                var chequeNumber = GetValue(item, "Cheque Number");
+                var status = GetValue(item, "Status");
+                var rowIndex = _checksGrid.Rows.Add(
+                    GetValue(item, "BusPartner"),
+                    GetValue(item, "Name"),
+                    GetValue(item, "National ID"),
+                    chequeNumber,
+                    status,
+                    GetValue(item, "Amount Paid"));
+                _checksGrid.Rows[rowIndex].Tag = item.Clone();
+
+                var statusMessage = GetStatusMessage(status);
+                if (statusMessage is not null)
                 {
-                    BusPartner = GetValue(item, "BusPartner"),
-                    Name = GetValue(item, "Name"),
-                    NationalId = GetValue(item, "National ID"),
-                    ChequeNumber = GetValue(item, "Cheque Number"),
-                    Status = GetValue(item, "Status"),
-                    AmountPaid = GetValue(item, "Amount Paid")
-                });
+                    statusMessages.Add($"Cheque {chequeNumber}: {statusMessage}");
+                }
             }
 
-            _resultsGrid.DataSource = _checkResults;
-            AppendLog($"Found {_checkResults.Count} check record(s).");
+            var resultMessage = payload.GetArrayLength() == 0
+                ? "No check information found."
+                : $"Found {payload.GetArrayLength()} cheque(s). Select an open cheque to cash it.";
+            if (statusMessages.Count > 0)
+            {
+                resultMessage += Environment.NewLine + string.Join(Environment.NewLine, statusMessages);
+            }
+
+            ShowResult(resultMessage);
+
+            if (_checksGrid.Rows.Count > 0)
+            {
+                _checksGrid.Rows[0].Selected = true;
+                UpdateCashControls();
+            }
         }
         catch (HttpRequestException exception)
         {
-            AppendLog($"Could not contact the API: {exception.Message}");
+            ShowResult($"Could not contact the API: {exception.Message}");
         }
         catch (JsonException exception)
         {
-            AppendLog($"Could not parse the API response: {exception.Message}");
+            ShowResult($"Could not parse the API response: {exception.Message}");
         }
         finally
         {
-            SetBusy(false);
+            _searchButton.Enabled = true;
         }
     }
 
     private async Task CashSelectedChequeAsync()
     {
-        if (_resultsGrid.CurrentRow?.DataBoundItem is not CheckInfo selected)
+        if (_checksGrid.CurrentRow?.Tag is not JsonElement item)
         {
+            MessageBox.Show(this, "Select a cheque first.", "No cheque selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (!string.Equals(GetValue(item, "Status"), "Open", StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this, "Only open cheques can be cashed.", "Cheque not open", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -243,89 +243,103 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (!TryParseAmount(selected.AmountPaid, out var chequeAmount))
+        if (!TryGetDecimal(item, "Amount Paid", out var chequeAmount))
         {
-            AppendLog("Cannot generate the JSON: Amount Paid is missing or invalid.");
+            MessageBox.Show(this, "Amount Paid is missing or invalid; the cheque cannot be cashed.", "Invalid cheque amount", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        var chequeNumber = GetValue(item, "Cheque Number");
+        if (MessageBox.Show(this, $"Cash cheque {chequeNumber}?", "Confirm cheque cashing", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        {
             return;
         }
 
         var cashRequest = new
         {
-            chequeNumber = selected.ChequeNumber,
+            chequeNumber,
             postOfficeCode = GeneratePostOfficeCode(),
-            nationalRegistrationNumber = selected.NationalId,
+            nationalRegistrationNumber = GetValue(item, "National ID"),
             chequeAmount,
             NISNumber = nisNumber,
             cashedDate = DateOnly.FromDateTime(DateTime.Today)
         };
 
-        SetBusy(true);
-        AppendLog($"POST {UpdateApiEndpoint}");
-        AppendLog("Cash request JSON:");
-        AppendLog(JsonSerializer.Serialize(cashRequest, _jsonOptions));
-
+        _cashButton.Enabled = false;
         try
         {
-            using var updateResponse = await _httpClient.PostAsJsonAsync(UpdateApiEndpoint, cashRequest, _jsonOptions);
-            var updateResponseBody = await updateResponse.Content.ReadAsStringAsync();
-            var responseLabel = updateResponse.IsSuccessStatusCode ? "Update API response" : "Update API request failed";
-            AppendLog($"{responseLabel} ({(int)updateResponse.StatusCode} {updateResponse.ReasonPhrase}):");
-            AppendLog(string.IsNullOrWhiteSpace(updateResponseBody) ? "(empty response)" : updateResponseBody);
+            using var response = await _httpClient.PostAsJsonAsync(UpdateApiEndpoint, cashRequest, JsonOptions);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            var label = response.IsSuccessStatusCode ? "Update API response" : "Update API request failed";
+            ShowResult($"{label} ({(int)response.StatusCode} {response.ReasonPhrase}):\r\n{(string.IsNullOrWhiteSpace(responseBody) ? "(empty response)" : responseBody)}");
         }
         catch (HttpRequestException exception)
         {
-            AppendLog($"Could not contact the API: {exception.Message}");
+            ShowResult($"Could not contact the update API: {exception.Message}");
         }
         finally
         {
-            SetBusy(false);
+            UpdateCashControls();
         }
     }
 
     private void UpdateCashControls()
     {
-        var openSelected = _resultsGrid.CurrentRow?.DataBoundItem is CheckInfo selected
-            && string.Equals(selected.Status, "Open", StringComparison.OrdinalIgnoreCase);
-        _cashButton.Enabled = openSelected;
-    }
-
-    private void SetBusy(bool busy)
-    {
-        _searchButton.Enabled = !busy;
-        _cashButton.Enabled = !busy && _resultsGrid.CurrentRow?.DataBoundItem is CheckInfo selected
-            && string.Equals(selected.Status, "Open", StringComparison.OrdinalIgnoreCase);
-        UseWaitCursor = busy;
-    }
-
-    private void AppendLog(string text)
-    {
-        if (_activityLog.TextLength > 0)
+        if (_checksGrid.CurrentRow?.Tag is not JsonElement item)
         {
-            _activityLog.AppendText(Environment.NewLine);
+            _cashButton.Enabled = false;
+            _nisNumberTextBox.Clear();
+            return;
         }
 
-        _activityLog.AppendText(text);
-        _activityLog.SelectionStart = _activityLog.TextLength;
-        _activityLog.ScrollToCaret();
+        _cashButton.Enabled = string.Equals(GetValue(item, "Status"), "Open", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ShowResult(string message)
+    {
+        _responseTextBox.Text = message;
+    }
+
+    private static string? GetStatusMessage(string status)
+    {
+        if (string.Equals(status, "Cashed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "This cheque has already been cashed and cannot be cashed again.";
+        }
+
+        if (string.Equals(status, "Void", StringComparison.OrdinalIgnoreCase))
+        {
+            return "This cheque is void and cannot be cashed.";
+        }
+
+        return null;
     }
 
     private static string GetValue(JsonElement item, string propertyName)
     {
-        if (item.ValueKind != JsonValueKind.Object
-            || !item.TryGetProperty(propertyName, out var value)
-            || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(propertyName, out var value) || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
             return string.Empty;
         }
 
-        return value.ValueKind == JsonValueKind.String
-            ? value.GetString() ?? string.Empty
-            : value.ToString();
+        return value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : value.ToString();
     }
 
-    private static bool TryParseAmount(string text, out decimal result)
+    private static bool TryGetDecimal(JsonElement item, string propertyName, out decimal result)
     {
-        return decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out result);
+        result = 0;
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(propertyName, out var value))
+        {
+            return false;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number)
+        {
+            return value.TryGetDecimal(out result);
+        }
+
+        return value.ValueKind == JsonValueKind.String
+            && decimal.TryParse(value.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out result);
     }
 
     private static string GeneratePostOfficeCode()
@@ -333,15 +347,5 @@ public sealed class MainForm : Form
         var digits = string.Concat(Enumerable.Range(0, 9).Select(_ => RandomNumberGenerator.GetInt32(10)));
         var suffix = (char)('A' + RandomNumberGenerator.GetInt32(26));
         return $"GPS{digits}{suffix}";
-    }
-
-    private sealed class CheckInfo
-    {
-        public string BusPartner { get; init; } = string.Empty;
-        public string Name { get; init; } = string.Empty;
-        public string NationalId { get; init; } = string.Empty;
-        public string ChequeNumber { get; init; } = string.Empty;
-        public string Status { get; init; } = string.Empty;
-        public string AmountPaid { get; init; } = string.Empty;
     }
 }
